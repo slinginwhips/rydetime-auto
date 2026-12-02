@@ -27,6 +27,8 @@ export async function dispatchReply(
 ): Promise<DispatchResult> {
   if (!draft.target) return { ok: false, skipped: "no reply target" };
   if (opts.dryRun) return { ok: false, skipped: "dry-run" };
+  // Opted out in the DMS (STOP / do-not-contact): nobody sends, not even a forced send.
+  if (draft.blocked) return { ok: false, skipped: draft.blocked };
   // `force` = a human clicked Send in the admin console; that bypasses the
   // AUTO-send master switch (which only governs the bot sending on its own).
   if (!opts.force && !isBdcArmed()) return { ok: false, skipped: "bdc-disarmed" };

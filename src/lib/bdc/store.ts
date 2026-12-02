@@ -340,12 +340,13 @@ export async function getThread(leadId: string): Promise<ThreadTurn[]> {
   const supabase = getSupabaseAdmin();
   const { data } = await supabase
     .from("bdc_messages")
-    .select("direction, body")
+    .select("direction, body, created_at")
     .eq("lead_id", leadId)
     .order("created_at", { ascending: true });
-  return ((data ?? []) as { direction: "inbound" | "outbound"; body: string | null }[]).map((m) => ({
+  return ((data ?? []) as { direction: "inbound" | "outbound"; body: string | null; created_at: string | null }[]).map((m) => ({
     direction: m.direction,
     body: m.body,
+    at: m.created_at,
   }));
 }
 

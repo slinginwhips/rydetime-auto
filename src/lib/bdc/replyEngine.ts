@@ -15,6 +15,7 @@ import { DEALERSHIP } from "@/lib/dealership";
 import { getCarfaxProvider } from "@/lib/carfaxProvider";
 import { hoursContext, isOpenAt, isWithinHours, nextOpenDescription } from "./hours";
 import { salesTalkIssues, rewriteInstruction, HELD_REASON } from "./noPitch";
+import { conversationStart, fetchCustomerHistory, formatCustomerHistory, optedOutReason, type CustomerHistory } from "./customerHistory";
 import type { Vehicle } from "@/types/vehicle";
 import type { ParsedInboundLead, ReplyChannel } from "@/types/bdc";
 
@@ -38,6 +39,18 @@ export interface DraftedReply {
   held?: boolean;
   /** A name the customer gave while filed as Unknown, from the [[NAME:]] tag. */
   customer_name?: string | null;
+  /**
+   * Must not be sent at all, not even by a person pressing Send here (e.g.
+   * "opted-out-in-dms": the customer said STOP / do-not-contact in the DMS).
+   */
+  blocked?: string | null;
+}
+
+const OPTED_OUT_NOTE = "Opted out in the DMS (STOP or do-not-contact): don't message them on this channel.";
+
+/** Returning-customer memory from the DMS; null when unknown or unreachable (never blocks a reply). */
+function historyFor(lead: ParsedInboundLead, threadStartedAt?: string | null): Promise<CustomerHistory | null> {
+  return fetchCustomerHistory({ phone: lead.phone, email: lead.email, firstName: lead.first_name, before: conversationStart(threadStartedAt, lead.received_at) });
 }
 
 /**
@@ -305,7 +318,7 @@ function subjectFor(lead: ParsedInboundLead, vehicle: Vehicle | null): string | 
  * model call. This is the deterministic half of the BDC reply, so it can be
  * unit-tested offline; only the message body needs the model.
  */
-export function planReply(lead: ParsedInboundLead, inventory: Vehicle[]): ReplyPlan {
+export function planReply(lead: ParsedInboundLead, inventory: Vehicle[], customerHistory: string | null = null): ReplyPlan {
   const vehicle = resolveVehicle(lead, inventory);
   const link = vehicle
     ? `${DEALERSHIP.siteUrl}/inventory/${vehicle.slug}`
@@ -324,6 +337,7 @@ export function planReply(lead: ParsedInboundLead, inventory: Vehicle[]): ReplyP
       guidance,
       lead.suggested_lead_type === "credit_app" ? CREDIT_APP_SITUATION : null,
       context,
+      customerHistory,
       `Write the first message to ${customerLabel(lead)} now.`,
     ]
       .filter(Boolean)
@@ -389,8 +403,9 @@ export async function draftFirstTouch(lead: ParsedInboundLead): Promise<DraftedR
     throw new Error("ANTHROPIC_API_KEY not configured — cannot draft BDC reply.");
   }
 
-  const inventory = await getAllActiveVehicles();
-  const plan = planReply(lead, inventory);
+  const [inventory, history] = await Promise.all([getAllActiveVehicles(), historyFor(lead)]);
+  const plan = planReply(lead, inventory, formatCustomerHistory(history));
+  const blocked = optedOutReason(history, lead.reply_channel);
 
   const { raw, held } = await draftWithoutPitch(plan.system, plan.userMessage, lead.message ?? "");
 
@@ -405,9 +420,10 @@ export async function draftFirstTouch(lead: ParsedInboundLead): Promise<DraftedR
     matched_vehicle: plan.matched_vehicle,
     model: AI_MODEL,
     appointment: validAppointment(tags.appointment),
-    needs_human: held ? HELD_REASON : tags.needsHuman,
+    needs_human: blocked ? OPTED_OUT_NOTE : held ? HELD_REASON : tags.needsHuman,
     customer_name: tags.name,
     held,
+    blocked,
   };
 }
 
@@ -419,6 +435,8 @@ export async function draftFirstTouch(lead: ParsedInboundLead): Promise<DraftedR
 export interface ThreadTurn {
   direction: "inbound" | "outbound";
   body: string | null;
+  /** When it was logged (ISO), when known. */
+  at?: string | null;
 }
 
 const BDC_FOLLOWUP_SYSTEM_PROMPT = `You are the RydeTime Auto BDC rep, continuing an ONGOING text conversation with a customer (you already introduced yourself earlier). RydeTime Auto is a used-car dealership in Suffolk, VA.
@@ -488,7 +506,8 @@ export async function draftFollowUp(
     throw new Error("ANTHROPIC_API_KEY not configured — cannot draft BDC follow-up.");
   }
 
-  const inventory = await getAllActiveVehicles();
+  const [inventory, customerHistory] = await Promise.all([getAllActiveVehicles(), historyFor(lead, history[0]?.at)]);
+  const blocked = optedOutReason(customerHistory, lead.reply_channel);
   // The lead may have arrived with no car at all ("Which vehicle caught your
   // eye?"), so the car is often named in the customer's own replies. Read those.
   const recentCustomerText = history
@@ -509,8 +528,12 @@ export async function draftFollowUp(
     .join("\n");
 
   const allCustomerText = history.filter((t) => t.direction === "inbound").map((t) => t.body ?? "").join("\n");
+  const memory = formatCustomerHistory(
+    customerHistory,
+    history.map((t) => t.body ?? "")
+  );
   const { raw, held } = await draftWithoutPitch(
-    `${BDC_FOLLOWUP_SYSTEM_PROMPT}\n\n${context}\n\nCONVERSATION SO FAR:\n${transcript}`,
+    `${BDC_FOLLOWUP_SYSTEM_PROMPT}\n\n${context}${memory ? `\n\n${memory}` : ""}\n\nCONVERSATION SO FAR:\n${transcript}`,
     staffAnswer
       ? `You told the customer you'd check with the team. The team just answered: "${staffAnswer}"\nWrite the message relaying that answer to the customer now, then move toward the next step. Use exactly the numbers the team gave. Do not tag NEEDS_HUMAN for the question the team just answered. Keep it short and human.`
       : "Write your next reply to the customer's most recent message now. Keep it short and human.",
@@ -529,8 +552,9 @@ export async function draftFollowUp(
     matched_vehicle: vehicle,
     model: AI_MODEL,
     appointment: validAppointment(tags.appointment),
-    needs_human: held ? HELD_REASON : tags.needsHuman,
+    needs_human: blocked ? OPTED_OUT_NOTE : held ? HELD_REASON : tags.needsHuman,
     customer_name: tags.name,
     held,
+    blocked,
   };
 }
