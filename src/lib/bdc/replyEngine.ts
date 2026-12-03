@@ -50,7 +50,7 @@ const OPTED_OUT_NOTE = "Opted out in the DMS (STOP or do-not-contact): don't mes
 
 /** Returning-customer memory from the DMS; null when unknown or unreachable (never blocks a reply). */
 function historyFor(lead: ParsedInboundLead, threadStartedAt?: string | null): Promise<CustomerHistory | null> {
-  return fetchCustomerHistory({ phone: lead.phone, email: lead.email, firstName: lead.first_name, before: conversationStart(threadStartedAt, lead.received_at) });
+  return fetchCustomerHistory({ phone: lead.phone, email: lead.email, firstName: lead.first_name, before: conversationStart(threadStartedAt, lead.received_at), channel: lead.reply_channel });
 }
 
 /**

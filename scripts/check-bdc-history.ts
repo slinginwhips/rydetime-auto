@@ -39,6 +39,7 @@ const lead = (over: Partial<ParsedInboundLead>): ParsedInboundLead => ({
 
 const returning: CustomerHistory = {
   known: true,
+  disclosure: "verified_contact",
   firstName: "Marcus",
   customerSince: "March 2025",
   purchases: [{ vehicle: "2019 Toyota Camry", when: "April 2025" }],
@@ -60,6 +61,12 @@ const cases: Case[] = [
     history: returning,
     must: [/(again|back|camry|good to hear)/i],
     mustNot: [LEAK, /\b(apply|application)\b/i, /\$\s?\d/],
+  },
+  {
+    name: "recognized but not verified (relay / typed number): treated exactly like a stranger",
+    history: { ...returning, disclosure: "none" },
+    must: [],
+    mustNot: [/(welcome back|good to hear from you again|nice to hear from you again|camry|tacoma|4wd|4x4)/i],
   },
   {
     name: "first-timer: no 'welcome back'",
